@@ -1,10 +1,7 @@
 use dscale::debug_process;
 use dscale::global::{broadcast_within_pool, configuration, rank, schedule_timer_after, send_to};
-/// dscale_impl.rs
-///
-/// Bridges the pure Synod state machine with the `dscale` event-driven simulator.
-/// Integrates probabilistic fault injection and leader election overrides.
 use dscale::{Jiffies, MessagePtr, ProcessHandle, TimerId, now};
+use rand::RngExt;
 
 use crate::messages::SynodMessage;
 use crate::ports::{NetworkInterface, OutputInterface, TimerInterface};
@@ -12,9 +9,6 @@ use crate::protocol::SynodProtocol;
 use crate::state::SynodState;
 use crate::types::{ProcessId, Value};
 
-use rand::RngExt;
-
-/// A DScale-compliant adapter implementing the NetworkInterface abstraction.
 pub struct DScaleNetwork;
 
 impl NetworkInterface for DScaleNetwork {
@@ -27,32 +21,34 @@ impl NetworkInterface for DScaleNetwork {
     }
 }
 
-/// A DScale-compliant adapter implementing the TimerInterface abstraction.
 pub struct DScaleTimer;
 
 impl TimerInterface for DScaleTimer {
     fn schedule_retry(&mut self) {
-        // Introduces randomized backoff jitter to prevent synchronized collisions.
         let mut rng = rand::rng();
         let jitter = rng.random_range(50..150);
         schedule_timer_after(Jiffies(jitter));
     }
 }
 
-/// A DScale-compliant adapter for system logging.
 pub struct DScaleOutput {
     pub id: ProcessId,
 }
 
 impl OutputInterface for DScaleOutput {
     fn on_decide(&mut self, value: Value) {
+        // Log the exact global time to measure consensus latency
+        let current_time = now();
+        println!(
+            "[LATENCY METRIC] Process {} decided on value: {} at {:?}",
+            self.id, value, current_time
+        );
         debug_process!("Process {} finalized decision on value: {}", self.id, value);
     }
 
     fn on_abort(&mut self) {}
 }
 
-/// The root simulation struct registered natively with the `dscale` framework.
 pub struct DScaleProcess {
     protocol: SynodProtocol<DScaleNetwork, DScaleTimer, DScaleOutput>,
     initial_value: Value,
@@ -61,7 +57,6 @@ pub struct DScaleProcess {
 }
 
 impl Default for DScaleProcess {
-    /// Constructs the initial process state using global framework configurations.
     fn default() -> Self {
         Self {
             protocol: SynodProtocol::new(
@@ -78,7 +73,6 @@ impl Default for DScaleProcess {
 }
 
 impl ProcessHandle for DScaleProcess {
-    /// Initial lifecycle hook triggered upon simulation commencement.
     fn start(&mut self) {
         let id = rank() as usize;
         let n = configuration::process_number() - 1;
@@ -100,14 +94,11 @@ impl ProcessHandle for DScaleProcess {
         );
     }
 
-    /// Primary event hook triggered when a simulated network packet arrives.
     fn on_message(&mut self, from: ProcessId, message: MessagePtr) {
-        // If the process has crashed, it enters a silent mode, ignoring all events.
         if self.is_crashed {
             return;
         }
 
-        // Determine if a probabilistic crash should occur upon event processing.
         if self.fault_probability > 0.0 {
             let mut rng = rand::rng();
             if rng.random_bool(self.fault_probability) {
@@ -117,9 +108,7 @@ impl ProcessHandle for DScaleProcess {
             }
         }
 
-        // Securely downcast the raw MessagePtr to the strongly-typed domain payload.
         if let Some(msg) = message.try_as::<SynodMessage>() {
-            // Dereference the pointer for the match statement
             match &*msg {
                 SynodMessage::Launch => {
                     self.protocol.propose(self.initial_value);
@@ -131,19 +120,16 @@ impl ProcessHandle for DScaleProcess {
                     self.protocol.hold_active = true;
                 }
                 _ => {
-                    // Dereference and clone the inner message to pass ownership
                     self.protocol.handle_message(from as usize, (*msg).clone());
                 }
             }
         }
     }
 
-    /// Event hook triggered upon hardware timer expiration.
     fn on_timer(&mut self, _id: TimerId) {
         if self.is_crashed {
             return;
         }
-        // Triggers a new proposition attempt to fulfill liveness.
         self.protocol.propose(self.initial_value);
     }
 }

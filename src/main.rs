@@ -1,9 +1,8 @@
-use dscale::global::{configuration, schedule_timer_after, send_to};
-/// main.rs
+use dscale::global::{schedule_timer_after, send_to};
 use dscale::{BandwidthDescription, Distributions, Jiffies, LatencyDescription, SimulationBuilder};
 use dscale::{MessagePtr, ProcessHandle, TimerId};
-use rand::RngExt;
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
+use std::sync::OnceLock;
 
 mod dscale_impl;
 mod messages;
@@ -15,71 +14,92 @@ mod types;
 use dscale_impl::DScaleProcess;
 use messages::SynodMessage;
 
+// --- Global Configuration Storage ---
+#[derive(Debug)]
+struct SimulationConfig {
+    n: usize,
+    f: usize,
+    alpha: f64,
+    t_le: usize,
+}
+
+static CONFIG: OnceLock<SimulationConfig> = OnceLock::new();
+// ------------------------------------
+
 /// External Controller Node to inject simulation events.
 #[derive(Default)]
 pub struct SimulationController {
     has_elected_leader: bool,
+    fault_prone_nodes: Vec<usize>,
 }
 
 impl ProcessHandle for SimulationController {
     fn start(&mut self) {
         self.has_elected_leader = false;
 
-        // The cluster size is the total processes minus this controller (1).
-        let number_of_processes = configuration::process_number() - 1;
-
-        // Calculate the maximum number of faults (f < N/2)
-        let max_faults = (number_of_processes - 1) / 2;
-        let t_le = 500;
+        // Retrieve the parsed CLI arguments
+        let config = CONFIG.get().expect("Configuration not initialized!");
 
         let mut rng = rand::rng();
-        let mut all_nodes: Vec<usize> = (0..number_of_processes).collect();
+        let mut all_nodes: Vec<usize> = (0..config.n).collect();
         all_nodes.shuffle(&mut rng);
 
+        // Track fault-prone nodes to avoid picking them as leader later
+        self.fault_prone_nodes = all_nodes[0..config.f].to_vec();
+
         // 1. Dispatch Crash Warnings to establish the fault-prone zone.
-        for &target in &all_nodes[0..max_faults] {
-            println!("Targeting node {} with crash probability alpha=0.1", target);
-            send_to(target, SynodMessage::CrashWarning { probability: 0.1 });
+        for &target in &self.fault_prone_nodes {
+            println!(
+                "Targeting node {} with crash probability alpha={}",
+                target, config.alpha
+            );
+            send_to(
+                target,
+                SynodMessage::CrashWarning {
+                    probability: config.alpha,
+                },
+            );
         }
 
         // 2. Dispatch Launch signal to trigger concurrent proposals.
         println!("Dispatching global Launch signal.");
-        for target in 0..number_of_processes {
+        for target in 0..config.n {
             send_to(target, SynodMessage::Launch);
         }
 
         // 3. Emulate Leader Election mechanism based on target timeout t_le.
-        println!("Leader election scheduled at Jiffies({}).", t_le);
-        schedule_timer_after(Jiffies(t_le as usize));
+        println!("Leader election scheduled at Jiffies({}).", config.t_le);
+        schedule_timer_after(Jiffies(config.t_le));
     }
 
-    fn on_message(&mut self, _from: usize, _message: MessagePtr) {
-        // The controller observes but ignores standard protocol messages.
-    }
+    fn on_message(&mut self, _from: usize, _message: MessagePtr) {}
 
     fn on_timer(&mut self, _id: TimerId) {
         if !self.has_elected_leader {
             self.has_elected_leader = true;
-
-            let number_of_processes = configuration::process_number() - 1;
+            let config = CONFIG.get().expect("Configuration not initialized!");
             let mut rng = rand::rng();
 
-            let leader = rng.random_range(0..number_of_processes);
-            println!(
-                "Leader election timeout reached! Node {} elected leader.",
-                leader
-            );
+            // Filter out fault-prone nodes from the potential leader pool
+            let healthy_nodes: Vec<usize> = (0..config.n)
+                .filter(|id| !self.fault_prone_nodes.contains(id))
+                .collect();
 
-            for target in 0..number_of_processes {
-                if target != leader {
-                    send_to(target, SynodMessage::Hold);
+            // Safely elect a non-fault-prone leader
+            if let Some(&leader) = healthy_nodes.choose(&mut rng) {
+                println!(
+                    "Leader election timeout reached! Node {} (healthy) elected leader.",
+                    leader
+                );
+
+                for target in 0..config.n {
+                    if target != leader {
+                        send_to(target, SynodMessage::Hold);
+                    }
                 }
             }
         }
 
-        // Continually schedule a dummy heartbeat event every 1000 jiffies.
-        // This prevents the event queue from ever emptying out completely,
-        // allowing the simulator to peacefully reach its 5,000,000 time budget.
         schedule_timer_after(Jiffies(1000));
     }
 }
@@ -87,13 +107,33 @@ impl ProcessHandle for SimulationController {
 fn main() {
     env_logger::init();
 
-    let number_of_processes = 30;
+    // --- CLI Parsing ---
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 5 {
+        eprintln!("Usage: {} <N> <f> <alpha> <t_le>", args[0]);
+        eprintln!("Example: {} 30 14 0.1 500", args[0]);
+        std::process::exit(1);
+    }
+
+    let parsed_config = SimulationConfig {
+        n: args[1].parse().expect("Invalid value for N"),
+        f: args[2].parse().expect("Invalid value for f"),
+        alpha: args[3].parse().expect("Invalid value for alpha"),
+        t_le: args[4].parse().expect("Invalid value for t_le"),
+    };
+
+    CONFIG
+        .set(parsed_config)
+        .expect("Failed to store global config");
+    // -------------------
+
+    let config = CONFIG.get().unwrap();
     let bandwidth_cap = BandwidthDescription::Bounded(1000);
     let latency_dist = Distributions::Uniform(Jiffies(5), Jiffies(15));
 
     let mut simulation = SimulationBuilder::default()
         .seed(42)
-        .add_pool::<DScaleProcess>("SynodCluster", number_of_processes)
+        .add_pool::<DScaleProcess>("SynodCluster", config.n)
         .add_pool::<SimulationController>("Controller", 1)
         .latency_topology(&[
             LatencyDescription::WithinPool("SynodCluster", latency_dist),
@@ -104,12 +144,9 @@ fn main() {
         .build();
 
     println!(
-        "Commencing Synod consensus simulation with N={}",
-        number_of_processes
+        "Commencing Synod consensus simulation with N={}, f={}, alpha={}, t_le={}",
+        config.n, config.f, config.alpha, config.t_le
     );
-
-    // Executes the massive single-threaded simulation event loop.
     simulation.run();
-
     println!("Simulation timeline executed successfully to completion.");
 }
