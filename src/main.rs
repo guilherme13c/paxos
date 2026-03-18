@@ -14,7 +14,6 @@ mod types;
 use dscale_impl::DScaleProcess;
 use messages::SynodMessage;
 
-// --- Global Configuration Storage ---
 #[derive(Debug)]
 struct SimulationConfig {
     n: usize,
@@ -24,9 +23,7 @@ struct SimulationConfig {
 }
 
 static CONFIG: OnceLock<SimulationConfig> = OnceLock::new();
-// ------------------------------------
 
-/// External Controller Node to inject simulation events.
 #[derive(Default)]
 pub struct SimulationController {
     has_elected_leader: bool,
@@ -37,17 +34,14 @@ impl ProcessHandle for SimulationController {
     fn start(&mut self) {
         self.has_elected_leader = false;
 
-        // Retrieve the parsed CLI arguments
         let config = CONFIG.get().expect("Configuration not initialized!");
 
         let mut rng = rand::rng();
         let mut all_nodes: Vec<usize> = (0..config.n).collect();
         all_nodes.shuffle(&mut rng);
 
-        // Track fault-prone nodes to avoid picking them as leader later
         self.fault_prone_nodes = all_nodes[0..config.f].to_vec();
 
-        // 1. Dispatch Crash Warnings to establish the fault-prone zone.
         for &target in &self.fault_prone_nodes {
             println!(
                 "Targeting node {} with crash probability alpha={}",
@@ -61,13 +55,11 @@ impl ProcessHandle for SimulationController {
             );
         }
 
-        // 2. Dispatch Launch signal to trigger concurrent proposals.
         println!("Dispatching global Launch signal.");
         for target in 0..config.n {
             send_to(target, SynodMessage::Launch);
         }
 
-        // 3. Emulate Leader Election mechanism based on target timeout t_le.
         println!("Leader election scheduled at Jiffies({}).", config.t_le);
         schedule_timer_after(Jiffies(config.t_le));
     }
@@ -107,7 +99,6 @@ impl ProcessHandle for SimulationController {
 fn main() {
     env_logger::init();
 
-    // --- CLI Parsing ---
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 5 {
         eprintln!("Usage: {} <N> <f> <alpha> <t_le>", args[0]);
@@ -125,7 +116,6 @@ fn main() {
     CONFIG
         .set(parsed_config)
         .expect("Failed to store global config");
-    // -------------------
 
     let config = CONFIG.get().unwrap();
     let bandwidth_cap = BandwidthDescription::Bounded(1000);

@@ -1,25 +1,18 @@
-/// protocol.rs
-///
-/// The deterministic state machine representing the Synod consensus algorithm.
-/// Executes state transitions without any knowledge of the simulation framework.
 use crate::messages::SynodMessage;
 use crate::ports::{NetworkInterface, OutputInterface, TimerInterface};
 use crate::state::SynodState;
 use crate::types::{Ballot, ProcessId, Value};
 use log::{debug, info};
 
-/// Encapsulates the complete execution logic of the consensus algorithm.
 pub struct SynodProtocol<N, T, O> {
     pub state: SynodState,
     network: N,
     timer: T,
     output: O,
-    /// Indicates if the node is in a holding pattern (leader election pause)
     pub hold_active: bool,
 }
 
 impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N, T, O> {
-    /// Creates a new instance of the isolated protocol engine.
     pub fn new(state: SynodState, network: N, timer: T, output: O) -> Self {
         Self {
             state,
@@ -30,7 +23,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Initiates a new proposal phase, attempting to push a value into the network.
     pub fn propose(&mut self, value: Value) {
         if self.state.decided || self.hold_active {
             return;
@@ -48,7 +40,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         self.network.broadcast(msg);
     }
 
-    /// Primary routing junction mapping incoming network messages to phase handlers.
     pub fn handle_message(&mut self, from: ProcessId, msg: SynodMessage) {
         if self.state.decided {
             if let SynodMessage::Decide { value } = msg {
@@ -98,11 +89,10 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
                 self.process_ack(ballot)
             }
             SynodMessage::Decide { value } => self.process_decide_reception(value),
-            _ => {} // Control messages are handled by the environment wrapper
+            _ => {}
         }
     }
 
-    /// Handles an incoming READ request, validating against local watermarks.
     fn process_read(&mut self, from: ProcessId, incoming_ballot: Ballot) {
         if self.state.read_ballot > incoming_ballot || self.state.impose_ballot > incoming_ballot {
             debug!(
@@ -124,7 +114,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Processes an ABORT response, triggering a retreat and eventual retry.
     fn process_abort(&mut self, incoming_ballot: Ballot) {
         if incoming_ballot == self.state.ballot {
             info!(
@@ -136,7 +125,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Processes a GATHER response. If a strict majority is met, transitions to IMPOSE.
     fn process_gather(
         &mut self,
         from: ProcessId,
@@ -160,7 +148,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Scans gathered states to select the highest estimate and broadcasts the IMPOSE message.
     fn execute_impose_phase(&mut self) {
         let gathered =
             std::mem::replace(&mut self.state.states, vec![None; self.state.total_nodes]);
@@ -195,7 +182,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Handles an incoming IMPOSE request, updating local estimate state if valid.
     fn process_impose(&mut self, from: ProcessId, incoming_ballot: Ballot, proposal: Value) {
         if self.state.read_ballot > incoming_ballot || self.state.impose_ballot > incoming_ballot {
             debug!(
@@ -216,7 +202,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Processes incoming ACK messages. Triggers final global DECIDE upon majority.
     fn process_ack(&mut self, ballot: Ballot) {
         if ballot != self.state.ballot {
             return;
@@ -235,7 +220,6 @@ impl<N: NetworkInterface, T: TimerInterface, O: OutputInterface> SynodProtocol<N
         }
     }
 
-    /// Locks the decision locally, ceases active proposals, and broadcasts resolution.
     fn process_decide_reception(&mut self, value: Value) {
         if !self.state.decided {
             info!(
@@ -254,8 +238,6 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
-
-    // --- Mock Interfaces for Testing ---
 
     #[derive(Default)]
     struct MockNetwork {
@@ -298,15 +280,13 @@ mod tests {
         }
     }
 
-    // --- Protocol Unit Tests ---
-
     fn setup_protocol() -> (
         SynodProtocol<Rc<RefCell<MockNetwork>>, Rc<RefCell<MockTimer>>, Rc<RefCell<MockOutput>>>,
         Rc<RefCell<MockNetwork>>,
         Rc<RefCell<MockTimer>>,
         Rc<RefCell<MockOutput>>,
     ) {
-        let state = SynodState::new(0, 3); // N = 3
+        let state = SynodState::new(0, 3);
         let network = Rc::new(RefCell::new(MockNetwork::default()));
         let timer = Rc::new(RefCell::new(MockTimer::default()));
         let output = Rc::new(RefCell::new(MockOutput::default()));
@@ -341,7 +321,7 @@ mod tests {
     fn test_read_reception_updates_watermark_and_gathers() {
         let (mut protocol, network, _, _) = setup_protocol();
         let sender_id = 1;
-        let incoming_ballot = 10; // Higher than initial
+        let incoming_ballot = 10;
 
         protocol.handle_message(
             sender_id,
@@ -350,10 +330,8 @@ mod tests {
             },
         );
 
-        // Watermark should be updated
         assert_eq!(protocol.state.read_ballot, incoming_ballot);
 
-        // Node should respond with GATHER
         let sent = &network.borrow().sent_messages;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, sender_id);
@@ -368,10 +346,10 @@ mod tests {
     #[test]
     fn test_read_reception_aborts_on_lower_ballot() {
         let (mut protocol, network, _, _) = setup_protocol();
-        protocol.state.read_ballot = 20; // Set a high watermark
+        protocol.state.read_ballot = 20;
 
         let sender_id = 1;
-        let incoming_ballot = 10; // Lower than watermark
+        let incoming_ballot = 10;
 
         protocol.handle_message(
             sender_id,
@@ -380,10 +358,8 @@ mod tests {
             },
         );
 
-        // Watermark remains unchanged
         assert_eq!(protocol.state.read_ballot, 20);
 
-        // Node should reject via ABORT
         let sent = &network.borrow().sent_messages;
         assert_eq!(sent.len(), 1);
 
@@ -397,10 +373,9 @@ mod tests {
     #[test]
     fn test_gather_majority_triggers_impose() {
         let (mut protocol, network, _, _) = setup_protocol();
-        protocol.propose(1); // ballot becomes 0
+        protocol.propose(1);
         let my_ballot = protocol.state.ballot;
 
-        // Receive two GATHER messages (N=3, Majority is 2)
         protocol.handle_message(
             1,
             SynodMessage::Gather {
@@ -418,9 +393,8 @@ mod tests {
             },
         );
 
-        // The second gather should trigger the IMPOSE broadcast
         let broadcasts = &network.borrow().broadcasts;
-        assert_eq!(broadcasts.len(), 2); // 1 Read + 1 Impose
+        assert_eq!(broadcasts.len(), 2);
 
         if let SynodMessage::Impose { ballot, proposal } = broadcasts[1] {
             assert_eq!(ballot, my_ballot);
