@@ -37,7 +37,6 @@ pub struct DScaleOutput {
 
 impl OutputInterface for DScaleOutput {
     fn on_decide(&mut self, value: Value) {
-        // Log the exact global time to measure consensus latency
         let current_time = now();
         println!(
             "[LATENCY METRIC] Process {} decided on value: {} at {:?}",
