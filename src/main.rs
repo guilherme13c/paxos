@@ -72,12 +72,10 @@ impl ProcessHandle for SimulationController {
             let config = CONFIG.get().expect("Configuration not initialized!");
             let mut rng = rand::rng();
 
-            // Filter out fault-prone nodes from the potential leader pool
             let healthy_nodes: Vec<usize> = (0..config.n)
                 .filter(|id| !self.fault_prone_nodes.contains(id))
                 .collect();
 
-            // Safely elect a non-fault-prone leader
             if let Some(&leader) = healthy_nodes.choose(&mut rng) {
                 println!(
                     "Leader election timeout reached! Node {} (healthy) elected leader.",
