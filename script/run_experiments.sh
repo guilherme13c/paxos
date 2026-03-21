@@ -7,7 +7,7 @@ cargo build --release
 N_VALUES=(3 10 30 70 100)
 F_VALUES=(1 4 14 34 49)
 ALPHA_VALUES=(0.0 0.1 1.0)
-TLE_VALUES=(10 50 100 200 500) 
+TLE_VALUES=(0 10 100 200 500) # in Jiffies
 
 echo "N,f,alpha,t_le,latency" > results.csv
 
