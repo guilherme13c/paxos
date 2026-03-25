@@ -1,4 +1,4 @@
 # TODO
 
-[] Generate Plots
-[] Write report
+[x] Generate Plots
+[x] Write report
