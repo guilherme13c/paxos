@@ -4,14 +4,14 @@ use dscale::{MessagePtr, ProcessHandle, TimerId};
 use rand::seq::{IndexedRandom, SliceRandom};
 use std::sync::OnceLock;
 
-mod dscale_impl;
+mod implementation;
 mod messages;
 mod ports;
 mod protocol;
 mod state;
 mod types;
 
-use dscale_impl::DScaleProcess;
+use implementation::Process;
 use messages::SynodMessage;
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl ProcessHandle for SimulationController {
             );
             send_to(
                 target,
-                SynodMessage::CrashWarning {
+                SynodMessage::Crash {
                     probability: config.alpha,
                 },
             );
@@ -121,7 +121,7 @@ fn main() {
 
     let mut simulation = SimulationBuilder::default()
         .seed(42)
-        .add_pool::<DScaleProcess>("SynodCluster", config.n)
+        .add_pool::<Process>("SynodCluster", config.n)
         .add_pool::<SimulationController>("Controller", 1)
         .latency_topology(&[
             LatencyDescription::WithinPool("SynodCluster", latency_dist),

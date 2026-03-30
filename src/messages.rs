@@ -25,7 +25,7 @@ pub enum SynodMessage {
         value: Value,
     },
     Launch,
-    CrashWarning {
+    Crash {
         probability: f64,
     },
     Hold,
@@ -35,7 +35,7 @@ impl Message for SynodMessage {
     fn virtual_size(&self) -> usize {
         match self {
             SynodMessage::Launch => 16,
-            SynodMessage::CrashWarning { .. } => 24,
+            SynodMessage::Crash { .. } => 24,
             SynodMessage::Hold => 16,
             SynodMessage::Read { .. } => 32,
             SynodMessage::Abort { .. } => 32,
